@@ -204,9 +204,76 @@ print(f'Scored {len(score_df):,} customers with {LLM_MAX_ROWS} maximum LLM-guida
 print(f'Final selected model: {best_name}; threshold: {best_threshold:.2f}')
 """)
 
-    train_cells = [md("## Part 1 — Train models"), setup, audit_heading, audit_code, eda_heading, eda_code, prep_heading, prep_code, train_heading, train_code, save_bundle]
-    test_cells = [md("## Part 2 — Test models"), setup, audit_heading, audit_code, prep_heading, prep_code, test_code]
-    eval_cells = [md("## Part 3 — Evaluate models"), eval_code, md("## Feature importance and customer guidance"), eval_extra, md("## Final takeaways\n\nThe selected model is a prioritization system, not proof of churn or causal evidence. Review threshold economics, synthetic-feature limitations, fairness, and the need for real event-history data before production use.")]
+    train_explanation = md("""## How to read this notebook
+
+This notebook is the **training stage**. It reads the source data, audits quality, creates modeling features, creates a controlled 500,000-row sample with approximately 23% churn, splits customers into train/validation/test groups, fits preprocessing and models, and saves the trained pipelines.
+
+The code cells are deliberately separated from these explanations. In general, imports make libraries available; `Path` builds portable file paths; configuration constants make the experiment reproducible; pandas loads and transforms tables; and scikit-learn pipelines keep preprocessing attached to each model.
+
+Important design choices:
+
+- The target is `churn`. It is separated from the predictors so the model cannot use the answer as an input.
+- Synthetic behavioral columns are merged by `customer_id`. They are demonstrations of useful feature shapes, not real observed history.
+- The 500,000-row modeling sample is constructed with 23% churn to make the experiment representative of the requested business scenario.
+- A group split is used by `customer_id`, so repeated rows for one customer cannot leak across train, validation, and test.
+- Imputation, one-hot encoding, and scaling are fitted inside each training pipeline. Therefore validation and test rows are transformed using training-fitted rules only.
+- The models output probabilities. The final churn decision threshold is selected later on validation data; the test set is reserved for the final unbiased estimate.
+""")
+    audit_explanation = md("""### Data audit and EDA: what the next cells do
+
+The audit cells inspect row/column counts, data types, missing values, duplicate IDs, target values, and basic distributions. The EDA charts help answer: what does the population look like, how common is churn, and which categories or numeric variables differ by churn status?
+
+These checks are diagnostic, not model training. They help identify invalid values, imbalance, leakage risks, and promising business questions before fitting models.
+""")
+    prep_explanation = md("""### Feature engineering and splitting: what the next cells do
+
+Feature engineering converts raw fields into model-ready signals. Date parts such as signup year/month and lifecycle measures such as days since signup make time effects usable by a model. Ratios, groups, and behavioral proxies provide nonlinear lifecycle context.
+
+The code then samples the requested population and uses `train_test_split`-style group logic with fixed `random_state=42`. The split proportions are approximately 60% train, 20% validation, and 20% test. `stratify`-like balancing preserves the churn proportion where possible.
+
+`ColumnTransformer` applies numeric imputation/scaling to numeric columns and most-frequent imputation plus one-hot encoding to categorical columns. `class_weight` gives positive churn cases more influence during fitting; it does not change the test data.
+""")
+    train_explanation_2 = md("""### Model training: what the next cells do
+
+Four complementary models are trained: balanced Logistic Regression for an interpretable linear baseline, balanced Random Forest for nonlinear interactions, Histogram Gradient Boosting for sequential tree-based learning, and a tuned Decision Tree for a readable rule structure.
+
+Each model is wrapped in a pipeline. Calling `fit(X_train, y_train)` first learns preprocessing from training data and then learns model parameters. `predict_proba(X)` returns the estimated probability of churn; `predict(X)` applies the model's default 0.50 cutoff. The tuned tree uses randomized cross-validation, with ROC-AUC as the selection score, to search depth, leaf size, split size, and feature sampling.
+
+The bundle saved at the end contains the fitted pipelines and feature metadata. This makes the test and evaluation notebooks reusable without retraining.
+""")
+    test_explanation = md("""## How to read this notebook
+
+This notebook is the **testing/scoring stage**. It rebuilds the same feature table and deterministic customer split used during training, loads `model_bundle.joblib`, and generates predictions without calling `.fit()`.
+
+`predict_proba(X)[:, 1]` selects the probability of class 1, which is the churn probability. Both probabilities and default 0.50 predictions are saved for validation and test rows. The test features are also saved for permutation importance, while the full modeling table becomes the input for customer-level scoring.
+
+Keeping this stage separate makes the workflow auditable: training creates the model, testing produces held-out predictions, and evaluation decides how good those predictions are.
+""")
+    eval_explanation = md("""## How to read this notebook
+
+This notebook is the **evaluation and decision stage**. It does not retrain models. It reads prediction files produced by the testing notebook, calculates ranking and classification metrics, selects a threshold on validation data, evaluates that choice once on the test data, and produces operational outputs.
+
+Metric interpretation:
+
+- ROC-AUC measures how well the model ranks churners above non-churners across all cutoffs.
+- PR-AUC focuses on the positive churn class and is especially informative when churn is not the majority class.
+- Precision answers “of contacted customers, how many churned?”; recall answers “of churners, how many did we find?”; F1 balances both.
+- Accuracy is included for completeness but is not the primary objective because a model can look accurate by predicting the majority class.
+
+Thresholds from 0.05 through 0.50 are compared on validation data. The current rule chooses the threshold with the best validation F1, breaking ties toward recall. This avoids tuning on the final test set. In a real business deployment, the rule can instead target an outreach capacity, minimum recall, or minimum precision.
+""")
+    importance_explanation = md("""### Feature importance, scoring, and guidance
+
+Permutation importance measures how much ROC-AUC falls when one input column is randomly shuffled. A larger positive mean means the selected model relied more on that feature in this test sample; it is not proof of causation.
+
+Customer scoring applies the already-fitted best pipeline to each customer, writes a churn probability, applies the validation-selected threshold, and assigns a low/medium/high risk band. The LLM is not used to predict churn: the predictive model makes the probability and classification. The optional LLM only converts the already-calculated result and supplied fields into plain-English explanation and a suggested next action.
+
+`LLM_MAX_ROWS = 100` is a hard safety limit. Rows after the first 100 always use the deterministic fallback, and the fallback is also used when no provider, API key, package, or valid JSON response is available.
+""")
+
+    train_cells = [md("## Part 1 — Train models"), train_explanation, setup, audit_heading, audit_explanation, audit_code, eda_heading, eda_code, prep_heading, prep_explanation, prep_code, train_heading, train_explanation_2, train_code, save_bundle]
+    test_cells = [md("## Part 2 — Test models"), test_explanation, setup, audit_heading, audit_code, prep_heading, prep_code, test_code]
+    eval_cells = [md("## Part 3 — Evaluate models"), eval_explanation, eval_code, md("## Feature importance and customer guidance"), importance_explanation, eval_extra, md("## Final takeaways\n\nThe selected model is a prioritization system, not proof of churn or causal evidence. Review threshold economics, synthetic-feature limitations, fairness, and the need for real event-history data before production use.")]
 
     (OUT / '01_train_models.ipynb').write_text(json.dumps(notebook('Customer Churn — Train Models', train_cells), indent=1))
     (OUT / '02_test_models.ipynb').write_text(json.dumps(notebook('Customer Churn — Test Models', test_cells), indent=1))
