@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+data/*.csv
+artifacts/*.csv
+artifacts/*.pkl
+artifacts/*.joblib
+*.pyc
